@@ -1,20 +1,46 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# NoteFlow 📝
 
-# Run and deploy your AI Studio app
+A modern, fast, and minimal note-taking application built with **React**, **TypeScript**, **Tailwind CSS**, and **Firebase**.
 
-This contains everything you need to run your app locally.
+## ✨ Features
 
-View your app in AI Studio: https://ai.studio/apps/1f818129-9b9b-4283-a983-ccfd6177f2ce
+- 🚀 **Instant Guest Access**: Open NoteFlow and start capturing thoughts immediately—no login required upfront.
+- 💾 **Local & Cloud Sync**: Guest notes are stored safely in `localStorage`. Log in anytime via Email or Google to automatically sync and back up notes to Firebase Firestore across all your devices.
+- ⚠️ **Smart Exit Protection**: Warns guest users when closing or switching notes so they can save their work safely.
+- ✍️ **Rich Text Editing**: Powered by TipTap editor supporting bold, italics, underline, bullet lists, code blocks, highlights, and links.
+- 📁 **Folder Organization & Search**: Easily categorize notes into custom folders and perform fast real-time searches across titles and content.
+- 📌 **Pin & Quick Actions**: Pin important notes to the top and delete notes easily with hover action popups.
+- 🌙 **Modern Dark Aesthetics**: Smooth layout transitions built with Framer Motion and Lucide icons.
 
-## Run Locally
+---
 
-**Prerequisites:**  Node.js
+## 🛠️ Tech Stack
 
+- **Frontend**: React 19, TypeScript, Vite
+- **Styling & Animation**: Tailwind CSS, Framer Motion (`motion/react`), Lucide Icons
+- **Rich Text Editor**: `@tiptap/react`
+- **Backend & Database**: Firebase Auth, Cloud Firestore
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+---
+
+## 🚀 Getting Started
+
+### 1. Prerequisites
+Ensure you have [Node.js](https://nodejs.org/) (v18+) installed.
+
+### 2. Installation
+```bash
+npm install
+```
+
+### 3. Running Locally
+Start the development server:
+```bash
+npm run dev
+```
+Open [http://localhost:3000](http://localhost:3000) in your browser.
+
+---
+
+## 📄 License
+This project is open-source and available under the [MIT License](LICENSE).
