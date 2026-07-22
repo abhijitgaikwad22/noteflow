@@ -1,0 +1,62 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    
+    function existing() {
+      return resource.data;
+    }
+    
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidNote(data) {
+      let isBaseValid = data.keys().hasAll(['title', 'content', 'isPinned', 'createdAt', 'updatedAt', 'userId'])
+        && data.title is string && data.title.size() <= 1000
+        && data.content is string && data.content.size() <= 100000
+        && data.isPinned is bool
+        && data.createdAt is number
+        && data.updatedAt is number
+        && data.userId == request.auth.uid;
+        
+      return isBaseValid && (
+        (data.keys().size() == 6 && !('folder' in data)) ||
+        (data.keys().size() == 7 && 'folder' in data && data.folder is string && data.folder.size() <= 200)
+      );
+    }
+
+    match /notes/{noteId} {
+      allow read: if isSignedIn() && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      
+      allow create: if isSignedIn() 
+        && isValidId(noteId)
+        && isValidNote(incoming())
+        && incoming().updatedAt == incoming().createdAt;
+        
+      allow update: if isSignedIn()
+        && isValidId(noteId)
+        && existing().userId == request.auth.uid
+        && isValidNote(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'isPinned', 'updatedAt', 'folder'])
+        && incoming().updatedAt is number
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt;
+        
+      allow delete: if isSignedIn() 
+        && isValidId(noteId)
+        && (resource == null || existing().userId == request.auth.uid);
+    }
+  }
+}

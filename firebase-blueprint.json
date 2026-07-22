@@ -1,0 +1,25 @@
+{
+  "entities": {
+    "Note": {
+      "title": "Note",
+      "description": "A user's note.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "isPinned": { "type": "boolean" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" },
+        "userId": { "type": "string" },
+        "folder": { "type": "string" }
+      },
+      "required": ["title", "content", "isPinned", "createdAt", "updatedAt", "userId"]
+    }
+  },
+  "firestore": {
+    "notes/{noteId}": {
+      "schema": { "$ref": "#/entities/Note" },
+      "description": "Stores user notes."
+    }
+  }
+}
