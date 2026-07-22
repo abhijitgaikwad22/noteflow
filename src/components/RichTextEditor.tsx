@@ -45,12 +45,17 @@ export default function RichTextEditor({ noteId, initialContent, onChange, place
 
   // Update editor content when active note changes
   useEffect(() => {
-    if (editor && editor.commands) {
-      if (editor.getHTML() !== initialContent) {
+    if (editor && !editor.isDestroyed) {
+      const currentHTML = editor.getHTML();
+      const isCurrentEmpty = currentHTML === '' || currentHTML === '<p></p>';
+      const isInitialEmpty = initialContent === '' || initialContent === '<p></p>';
+      
+      if (isCurrentEmpty && isInitialEmpty) return;
+      if (currentHTML !== initialContent) {
         editor.commands.setContent(initialContent, { emitUpdate: false });
       }
     }
-  }, [noteId, editor]); // We explicitly depend on noteId to reload content on note change
+  }, [noteId, editor]);
 
   const setLink = useCallback(() => {
     if (!editor) return;

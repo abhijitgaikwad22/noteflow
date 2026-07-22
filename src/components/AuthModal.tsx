@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Mail, Lock, LogIn, UserPlus, AlertCircle, Loader2 } from 'lucide-react';
+import Logo from './Logo';
 import { auth, googleProvider } from '../firebase';
 import { 
   signInWithPopup, 
@@ -136,8 +137,8 @@ export default function AuthModal({ isOpen, onClose, initialMode = 'signin' }: A
           </button>
 
           {/* Icon & Header */}
-          <div className="w-10 h-10 bg-white text-black rounded-xl flex items-center justify-center mb-4 shadow-md shadow-white/5">
-            {mode === 'signin' ? <LogIn size={20} /> : <UserPlus size={20} />}
+          <div className="mb-4">
+            <Logo size="md" variant="full" />
           </div>
 
           <h2 className="text-xl font-semibold text-[#FAFAFA] mb-1">

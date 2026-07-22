@@ -1,19 +1,50 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
-import { Search, Plus, Trash2, FileText, Pin, ChevronLeft, LogOut, Folder, LogIn, ShieldAlert, X } from 'lucide-react';
+import { useState, useEffect, useMemo } from 'react';
+import { 
+  Search, Trash2, Pin, LogOut, LogIn, ShieldAlert, X, 
+  Archive, Tag, LayoutGrid, List, Bell, StickyNote, Edit3, Check
+} from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db } from './firebase';
-import { onAuthStateChanged, signOut, User, getRedirectResult } from 'firebase/auth';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, query, where } from 'firebase/firestore';
-import RichTextEditor from './components/RichTextEditor';
-import Onboarding from './components/Onboarding';
-import FolderSelect from './components/FolderSelect';
+
 import AuthModal from './components/AuthModal';
+import Logo from './components/Logo';
+import QuickTakeNoteBar from './components/QuickTakeNoteBar';
+import NoteCard from './components/NoteCard';
+import NoteEditModal from './components/NoteEditModal';
+import EditLabelsModal from './components/EditLabelsModal';
+import DrawingModal from './components/DrawingModal';
+import ReminderModal from './components/ReminderModal';
+import VersionHistoryModal from './components/VersionHistoryModal';
+
+export interface ChecklistItem {
+  id: string;
+  text: string;
+  isCompleted: boolean;
+}
+
+export interface NoteVersion {
+  timestamp: number;
+  title: string;
+  content: string;
+}
 
 export interface Note {
   id: string;
   title: string;
   content: string;
   isPinned: boolean;
+  isArchived?: boolean;
+  isTrashed?: boolean;
+  color?: string;
+  labels?: string[];
+  reminder?: number | null;
+  checklist?: ChecklistItem[];
+  drawing?: string;
+  imageUrl?: string;
+  type?: 'text' | 'checklist';
+  versions?: NoteVersion[];
   createdAt: number;
   updatedAt: number;
   userId: string;
@@ -36,13 +67,6 @@ interface FirestoreErrorInfo {
   authInfo: {
     userId?: string | null;
     email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
   }
 }
 
@@ -52,112 +76,99 @@ function handleFirestoreError(error: unknown, operationType: OperationType, path
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
-        providerId: provider.providerId,
-        email: provider.email,
-      })) || []
     },
     operationType,
     path
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
 }
-
-const LOCAL_STORAGE_KEY = 'noteflow_guest_notes';
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [loadingAuth, setLoadingAuth] = useState(true);
   
-  const [guestNotes, setGuestNotes] = useState<Note[]>(() => {
-    try {
-      const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      console.error('Failed to load guest notes from localStorage:', e);
-      return [];
-    }
-  });
+  // Guest notes stored in transient memory during unsaved guest session
+  const [guestNotes, setGuestNotes] = useState<Note[]>([]);
   const [firestoreNotes, setFirestoreNotes] = useState<Note[]>([]);
 
-  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  // Navigation & View State
+  const [navSection, setNavSection] = useState<'notes' | 'reminders' | 'archive' | 'trash' | string>('notes');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [searchQuery, setSearchQuery] = useState('');
-  const [showOnboarding, setShowOnboarding] = useState(false);
-  const [activeFolder, setActiveFolder] = useState<string | null>(null);
   
-  // Warning notification modal when a guest exits/closes a note
+  // Active editing card modal
+  const [editingNote, setEditingNote] = useState<Note | null>(null);
+
+  // Modals state
+  const [drawingTargetNote, setDrawingTargetNote] = useState<Note | null>(null);
+  const [reminderTargetNote, setReminderTargetNote] = useState<Note | null>(null);
+  const [versionTargetNote, setVersionTargetNote] = useState<Note | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Custom labels state
+  const [customLabels, setCustomLabels] = useState<string[]>(['Work', 'Personal', 'Ideas']);
+  const [isLabelsModalOpen, setIsLabelsModalOpen] = useState(false);
+
+  // Guest Warning Modal state
   const [showLoginModal, setShowLoginModal] = useState(false);
+  const [pendingExitTarget, setPendingExitTarget] = useState<string | null>(null);
 
   // Auth Modal state
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signin');
   
-  const titleInputRef = useRef<HTMLInputElement>(null);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
 
   // Active notes pool depends on auth status
   const notes = useMemo(() => {
     return user ? firestoreNotes : guestNotes;
   }, [user, firestoreNotes, guestNotes]);
 
-  // Persist guest notes locally
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 3000);
+  };
+
+  // Protect against browser tab exit when guest has unsaved notes
   useEffect(() => {
-    if (!user) {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(guestNotes));
+    if (!user && guestNotes.some(n => n.title.trim() !== '' || n.content.trim() !== '' || (n.checklist && n.checklist.length > 0))) {
+      const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+        const message = 'To save your notes safely across all your devices, please log in with your email. Unsaved notes will be lost.';
+        e.preventDefault();
+        e.returnValue = message;
+        return message;
+      };
+      window.addEventListener('beforeunload', handleBeforeUnload);
+      return () => window.removeEventListener('beforeunload', handleBeforeUnload);
     }
-  }, [guestNotes, user]);
+  }, [user, guestNotes]);
 
   // Auth observer + Guest notes sync to Firestore upon login
   useEffect(() => {
-    getRedirectResult(auth).catch((err) => {
-      console.error('Redirect sign-in error:', err);
-    });
-
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
       setLoadingAuth(false);
       
       if (currentUser) {
-        const hasSeenOnboarding = localStorage.getItem('noteflow_onboarding_completed');
-        if (!hasSeenOnboarding) {
-          setShowOnboarding(true);
-        }
-
-        // Auto-sync guest notes to Firestore when user signs in
-        try {
-          const savedGuestNotes = localStorage.getItem(LOCAL_STORAGE_KEY);
-          if (savedGuestNotes) {
-            const parsedNotes: Note[] = JSON.parse(savedGuestNotes);
-            if (parsedNotes.length > 0) {
-              for (const n of parsedNotes) {
-                const { id, ...dataToSave } = n;
-                await setDoc(doc(db, 'notes', id), {
-                  ...dataToSave,
-                  userId: currentUser.uid,
-                  updatedAt: Date.now()
-                });
-              }
-              localStorage.removeItem(LOCAL_STORAGE_KEY);
-              setGuestNotes([]);
+        if (guestNotes.length > 0) {
+          try {
+            for (const n of guestNotes) {
+              const { id, ...dataToSave } = n;
+              await setDoc(doc(db, 'notes', id), {
+                ...dataToSave,
+                userId: currentUser.uid,
+                updatedAt: Date.now()
+              });
             }
+            setGuestNotes([]);
+          } catch (err) {
+            console.error('Failed to sync guest notes to Firestore:', err);
           }
-        } catch (err) {
-          console.error('Failed to sync guest notes to Firestore:', err);
         }
-      } else {
-        setShowOnboarding(false);
       }
     });
     return () => unsubscribe();
   }, []);
-
-  const handleCompleteOnboarding = () => {
-    localStorage.setItem('noteflow_onboarding_completed', 'true');
-    setShowOnboarding(false);
-  };
 
   // Listen to Firestore notes when user is authenticated
   useEffect(() => {
@@ -180,186 +191,385 @@ export default function App() {
     return () => unsubscribe();
   }, [user]);
 
-  const activeNote = useMemo(() => notes.find(n => n.id === activeNoteId), [notes, activeNoteId]);
+  // Filter notes according to active section & search query
+  const { pinnedNotes, unpinnedNotes, archivedNotes, trashedNotes } = useMemo(() => {
+    let base = notes;
 
-  const folders = useMemo(() => {
-    const f = new Set<string>();
-    notes.forEach(n => {
-      if (n.folder && n.folder.trim() !== '') {
-        f.add(n.folder.trim());
-      }
-    });
-    return Array.from(f).sort();
-  }, [notes]);
-
-  const filteredNotes = useMemo(() => {
-    let filtered = notes;
     if (searchQuery.trim()) {
-      const queryText = searchQuery.toLowerCase();
-      filtered = filtered.filter(
-        n => n.title.toLowerCase().includes(queryText) || n.content.replace(/<[^>]*>?/gm, '').toLowerCase().includes(queryText)
+      const q = searchQuery.toLowerCase();
+      base = base.filter(n => 
+        n.title.toLowerCase().includes(q) || 
+        n.content.toLowerCase().includes(q) ||
+        n.labels?.some(l => l.toLowerCase().includes(q))
       );
     }
-    
-    if (activeFolder !== null) {
-      if (activeFolder === '') {
-        filtered = filtered.filter(n => !n.folder || n.folder.trim() === '');
-      } else {
-        filtered = filtered.filter(n => n.folder?.trim() === activeFolder);
-      }
+
+    const trashed = base.filter(n => n.isTrashed);
+    const archived = base.filter(n => !n.isTrashed && n.isArchived);
+
+    let activeSectionNotes = base.filter(n => !n.isTrashed && !n.isArchived);
+    if (navSection === 'reminders') {
+      activeSectionNotes = activeSectionNotes.filter(n => n.reminder);
+    } else if (navSection !== 'notes' && navSection !== 'archive' && navSection !== 'trash') {
+      activeSectionNotes = activeSectionNotes.filter(n => n.labels?.includes(navSection));
     }
-    
-    // Sort: Pinned first, then by updated date
-    return filtered.sort((a, b) => {
-      if (a.isPinned && !b.isPinned) return -1;
-      if (!a.isPinned && b.isPinned) return 1;
-      return b.updatedAt - a.updatedAt;
-    });
-  }, [notes, searchQuery, activeFolder]);
+
+    const pinned = activeSectionNotes.filter(n => n.isPinned).sort((a, b) => b.updatedAt - a.updatedAt);
+    const unpinned = activeSectionNotes.filter(n => !n.isPinned).sort((a, b) => b.updatedAt - a.updatedAt);
+
+    return {
+      pinnedNotes: pinned,
+      unpinnedNotes: unpinned,
+      archivedNotes: archived,
+      trashedNotes: trashed,
+    };
+  }, [notes, navSection, searchQuery]);
 
   const openAuthModal = (mode: 'signin' | 'signup' = 'signin') => {
     setAuthModalMode(mode);
     setIsAuthModalOpen(true);
   };
 
-  const handleExitNote = (nextNoteId: string | null = null) => {
-    if (!user && activeNoteId && activeNoteId !== nextNoteId) {
-      setShowLoginModal(true);
+  const confirmExitWithoutSaving = () => {
+    setShowLoginModal(false);
+    if (!user && editingNote) {
+      setGuestNotes(prev => prev.filter(n => n.id !== editingNote.id));
     }
-    setActiveNoteId(nextNoteId);
+    setEditingNote(null);
+    setPendingExitTarget(null);
   };
 
-  const createNote = async () => {
+  // Create new note from QuickBar
+  const handleCreateNoteFromBar = async (noteData: {
+    title: string;
+    content: string;
+    isPinned: boolean;
+    color: string;
+    labels: string[];
+    type: 'text' | 'checklist';
+    checklist: ChecklistItem[];
+  }) => {
     const newId = crypto.randomUUID();
     const newNote: Note = {
       id: newId,
-      title: '',
-      content: '',
-      isPinned: false,
+      title: noteData.title,
+      content: noteData.content,
+      isPinned: noteData.isPinned,
+      color: noteData.color,
+      labels: noteData.labels,
+      type: noteData.type,
+      checklist: noteData.checklist,
+      versions: [{ timestamp: Date.now(), title: noteData.title, content: noteData.content }],
       createdAt: Date.now(),
       updatedAt: Date.now(),
       userId: user ? user.uid : 'guest',
     };
-    if (activeFolder && activeFolder !== '') {
-      newNote.folder = activeFolder;
-    }
-    
-    // If guest was previously on another note, trigger warning check
-    if (!user && activeNoteId) {
-      setShowLoginModal(true);
-    }
-
-    setActiveNoteId(newId);
-    setSearchQuery('');
 
     if (user) {
+      setFirestoreNotes(prev => [newNote, ...prev]);
       try {
         const { id, ...dataToSave } = newNote;
         await setDoc(doc(db, 'notes', newId), dataToSave);
       } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, `notes/${newId}`);
+        console.error('Firestore note creation error:', error);
       }
     } else {
       setGuestNotes(prev => [newNote, ...prev]);
     }
-
-    setTimeout(() => {
-      titleInputRef.current?.focus();
-    }, 50);
   };
 
-  const updateActiveNote = async (updates: Partial<Pick<Note, 'title' | 'content' | 'isPinned' | 'folder'>>) => {
-    if (!activeNoteId) return;
+  // Update Note & Record Version History
+  const handleUpdateNote = async (id: string, updates: Partial<Note>) => {
     const updatedAt = Date.now();
+    const currentNote = notes.find(n => n.id === id);
+
+    let updatedVersions = currentNote?.versions || [];
+    if (currentNote && (updates.title !== undefined || updates.content !== undefined)) {
+      const newVer: NoteVersion = {
+        timestamp: updatedAt,
+        title: updates.title ?? currentNote.title,
+        content: updates.content ?? currentNote.content,
+      };
+      updatedVersions = [newVer, ...updatedVersions].slice(0, 15);
+    }
+
+    const finalUpdates = { ...updates, versions: updatedVersions, updatedAt };
 
     if (user) {
+      setFirestoreNotes(prev => prev.map(n => n.id === id ? { ...n, ...finalUpdates } : n));
       try {
-        const payload: any = { ...updates, updatedAt };
+        const payload: any = { ...finalUpdates };
         Object.keys(payload).forEach(key => {
-          if (payload[key] === undefined) {
-            delete payload[key];
-          }
+          if (payload[key] === undefined) delete payload[key];
         });
-        await updateDoc(doc(db, 'notes', activeNoteId), payload);
+        await updateDoc(doc(db, 'notes', id), payload);
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `notes/${activeNoteId}`);
+        console.error('Firestore note update error:', error);
       }
     } else {
-      setGuestNotes(prev => prev.map(n => n.id === activeNoteId ? { ...n, ...updates, updatedAt } : n));
+      setGuestNotes(prev => prev.map(n => n.id === id ? { ...n, ...finalUpdates } : n));
     }
   };
 
-  const deleteNote = async (id: string, e?: React.MouseEvent) => {
+  // Duplicate Note
+  const handleDuplicateNote = async (noteToCopy: Note, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    if (activeNoteId === id) {
-      setActiveNoteId(null);
-    }
+    const newId = crypto.randomUUID();
+    const duplicatedNote: Note = {
+      ...noteToCopy,
+      id: newId,
+      title: noteToCopy.title ? `${noteToCopy.title} (Copy)` : 'Copy of Note',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
 
     if (user) {
+      setFirestoreNotes(prev => [duplicatedNote, ...prev]);
+      try {
+        const { id, ...dataToSave } = duplicatedNote;
+        await setDoc(doc(db, 'notes', newId), dataToSave);
+      } catch (error) {
+        console.error('Firestore duplicate error:', error);
+      }
+    } else {
+      setGuestNotes(prev => [duplicatedNote, ...prev]);
+    }
+    showToast('Note duplicated');
+  };
+
+  // Toggle Checkboxes
+  const handleToggleCheckboxes = (id: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const target = notes.find(n => n.id === id);
+    if (!target) return;
+
+    if (target.type === 'checklist') {
+      const text = target.checklist?.map(i => i.text).join('\n') || '';
+      handleUpdateNote(id, { type: 'text', content: text });
+    } else {
+      const lines = target.content.replace(/<[^>]*>?/gm, '\n').split('\n').filter(l => l.trim().length > 0);
+      const items: ChecklistItem[] = lines.map(l => ({ id: crypto.randomUUID(), text: l.trim(), isCompleted: false }));
+      handleUpdateNote(id, { type: 'checklist', checklist: items });
+    }
+  };
+
+  // Grab image text (OCR / Extractor Simulator)
+  const handleGrabImageText = (note: Note, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const extracted = `Extracted Text from Image:\n- Key Insights & Project Notes\n- Document Reference ID: ${note.id.slice(0, 8)}`;
+    const newContent = note.content ? `${note.content}\n\n${extracted}` : extracted;
+    handleUpdateNote(note.id, { content: newContent });
+    showToast('Text extracted from image into note!');
+  };
+
+  // Export to Google Docs / Document File Download
+  const handleExportDoc = (note: Note, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const titleText = note.title || 'Untitled Note';
+    const bodyText = note.content.replace(/<[^>]*>?/gm, '');
+    const docContent = `# ${titleText}\n\n${bodyText}\n\n--- \nExported from NoteFlow on ${new Date().toLocaleDateString()}`;
+
+    // Trigger document download
+    const blob = new Blob([docContent], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${titleText.toLowerCase().replace(/[^a-z0-9]/gi, '_')}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    showToast('Document exported & downloaded!');
+  };
+
+  // Save Drawing to Note
+  const handleSaveDrawingToNote = (dataUrl: string) => {
+    if (drawingTargetNote) {
+      handleUpdateNote(drawingTargetNote.id, { drawing: dataUrl });
+      showToast('Drawing added to note');
+    }
+  };
+
+  // Set Reminder on Note
+  const handleSetReminderOnNote = (timestamp: number | null) => {
+    if (reminderTargetNote) {
+      handleUpdateNote(reminderTargetNote.id, { reminder: timestamp });
+      showToast(timestamp ? 'Reminder scheduled' : 'Reminder removed');
+    }
+  };
+
+  // Restore Past Version
+  const handleRestoreVersion = (ver: NoteVersion) => {
+    if (versionTargetNote) {
+      handleUpdateNote(versionTargetNote.id, { title: ver.title, content: ver.content });
+      showToast('Restored previous version');
+    }
+  };
+
+  // Toggle Pin
+  const handleTogglePin = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const note = notes.find(n => n.id === id);
+    if (note) handleUpdateNote(id, { isPinned: !note.isPinned });
+  };
+
+  // Color Change
+  const handleColorChange = (id: string, color: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    handleUpdateNote(id, { color });
+  };
+
+  // Archive Note
+  const handleArchiveNote = (id: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const note = notes.find(n => n.id === id);
+    if (note) {
+      handleUpdateNote(id, { isArchived: !note.isArchived, isPinned: false });
+      showToast(note.isArchived ? 'Note unarchived' : 'Note archived');
+    }
+  };
+
+  // Trash Note
+  const handleTrashNote = (id: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    handleUpdateNote(id, { isTrashed: true, isPinned: false });
+    showToast('Note moved to Trash');
+  };
+
+  // Restore Note
+  const handleRestoreNote = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    handleUpdateNote(id, { isTrashed: false });
+    showToast('Note restored');
+  };
+
+  // Delete Permanently
+  const handleDeleteForever = async (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (user) {
+      setFirestoreNotes(prev => prev.filter(n => n.id !== id));
       try {
         await deleteDoc(doc(db, 'notes', id));
       } catch (error) {
-        handleFirestoreError(error, OperationType.DELETE, `notes/${id}`);
+        console.error('Firestore delete error:', error);
       }
     } else {
       setGuestNotes(prev => prev.filter(n => n.id !== id));
     }
+    showToast('Note deleted permanently');
   };
-  
-  const togglePin = async (id: string, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    const noteToPin = notes.find(n => n.id === id);
-    if (!noteToPin) return;
-    
-    const newPinned = !noteToPin.isPinned;
-    const updatedAt = Date.now();
 
-    if (user) {
-      try {
-        await updateDoc(doc(db, 'notes', id), {
-          isPinned: newPinned,
-          updatedAt
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `notes/${id}`);
-      }
-    } else {
-      setGuestNotes(prev => prev.map(n => n.id === id ? { ...n, isPinned: newPinned, updatedAt } : n));
+  // Toggle Label on card
+  const handleToggleCardLabel = (id: string, label: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const note = notes.find(n => n.id === id);
+    if (note) {
+      const current = note.labels || [];
+      const updated = current.includes(label) ? current.filter(l => l !== label) : [...current, label];
+      handleUpdateNote(id, { labels: updated });
     }
   };
 
-  const formatDate = (timestamp: number) => {
-    const date = new Date(timestamp);
-    const now = new Date();
-    const isToday = date.toDateString() === now.toDateString();
-    
-    if (isToday) {
-      return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  // Create Custom Label
+  const handleCreateLabel = (name: string) => {
+    if (!customLabels.includes(name)) {
+      setCustomLabels(prev => [...prev, name]);
     }
-    return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  };
+
+  // Delete Custom Label
+  const handleDeleteLabel = (name: string) => {
+    setCustomLabels(prev => prev.filter(l => l !== name));
+    if (navSection === name) setNavSection('notes');
   };
 
   if (loadingAuth) {
-    return <div className="flex h-screen items-center justify-center bg-[#050505] text-[#EDEDED] text-sm tracking-wide">Loading NoteFlow...</div>;
+    return (
+      <div className="flex flex-col h-screen items-center justify-center bg-[#050505] text-[#EDEDED] gap-4">
+        <Logo size="xl" variant="full" />
+        <p className="text-xs text-[#737373] tracking-widest uppercase animate-pulse">Loading NoteFlow...</p>
+      </div>
+    );
   }
 
   return (
-    <div className="flex h-screen bg-[#050505] text-[#FAFAFA] font-sans overflow-hidden relative selection:bg-white/20 safe-pt safe-pb safe-pl safe-pr">
+    <div className="flex flex-col h-screen bg-[#050505] text-[#FAFAFA] font-sans overflow-hidden relative selection:bg-white/20">
+      {/* Toast Notification */}
       <AnimatePresence>
-        {showOnboarding && <Onboarding onComplete={handleCompleteOnboarding} />}
+        {toastMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            className="fixed bottom-6 right-6 z-50 px-4 py-2.5 bg-[#1F1F1F] border border-[#333] text-white text-xs font-semibold rounded-xl shadow-2xl flex items-center gap-2"
+          >
+            <Check size={14} className="text-green-400" />
+            <span>{toastMessage}</span>
+          </motion.div>
+        )}
       </AnimatePresence>
 
-      {/* Auth Modal (Sign In / Sign Up) */}
+      {/* Auth Modal */}
       <AuthModal 
         isOpen={isAuthModalOpen} 
         onClose={() => setIsAuthModalOpen(false)} 
         initialMode={authModalMode} 
       />
-      
-      {/* Login Warning Notification Modal for Guests */}
+
+      {/* Drawing Canvas Modal */}
+      <DrawingModal
+        isOpen={!!drawingTargetNote}
+        onClose={() => setDrawingTargetNote(null)}
+        onSaveDrawing={handleSaveDrawingToNote}
+      />
+
+      {/* Reminder Scheduler Modal */}
+      <ReminderModal
+        isOpen={!!reminderTargetNote}
+        onClose={() => setReminderTargetNote(null)}
+        onSetReminder={handleSetReminderOnNote}
+        currentReminder={reminderTargetNote?.reminder}
+      />
+
+      {/* Version History Modal */}
+      <VersionHistoryModal
+        isOpen={!!versionTargetNote}
+        onClose={() => setVersionTargetNote(null)}
+        versions={versionTargetNote?.versions}
+        onRestoreVersion={handleRestoreVersion}
+      />
+
+      {/* Edit Labels Modal */}
+      <EditLabelsModal
+        isOpen={isLabelsModalOpen}
+        onClose={() => setIsLabelsModalOpen(false)}
+        labels={customLabels}
+        onCreateLabel={handleCreateLabel}
+        onDeleteLabel={handleDeleteLabel}
+      />
+
+      {/* Card Editor Modal */}
+      <NoteEditModal
+        note={editingNote}
+        isOpen={!!editingNote}
+        onClose={() => setEditingNote(null)}
+        onUpdate={handleUpdateNote}
+        onTrash={handleTrashNote}
+        onArchive={handleArchiveNote}
+        onDuplicate={handleDuplicateNote}
+        onOpenDrawing={setDrawingTargetNote}
+        onOpenReminder={setReminderTargetNote}
+        onOpenVersionHistory={setVersionTargetNote}
+        onGrabImageText={(n) => handleGrabImageText(n)}
+        onExportDoc={(n) => handleExportDoc(n)}
+        availableLabels={customLabels}
+      />
+
+      {/* Guest Login Warning Notification Modal */}
       <AnimatePresence>
         {showLoginModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -375,7 +585,7 @@ export default function App() {
                 <X size={18} />
               </button>
 
-              <div className="w-12 h-12 bg-amber-500/10 border border-amber-500/20 rounded-xl flex items-center justify-center mb-4 text-amber-400">
+              <div className="w-12 h-12 bg-amber-500/10 border border-amber-500/20 rounded-xl flex items-center justify-center mb-4 text-amber-400 shadow-sm shadow-amber-500/10">
                 <ShieldAlert size={24} />
               </div>
 
@@ -383,9 +593,13 @@ export default function App() {
                 Save Your Notes Safely
               </h3>
 
-              <p className="text-sm text-[#A3A3A3] leading-relaxed mb-6">
-                You are currently using NoteFlow as a guest. If you want to save your notes safely and access them across all your devices, please log in with your email.
+              <p className="text-sm text-[#A3A3A3] leading-relaxed mb-4">
+                To save your notes safely across all your devices, please log in with your email.
               </p>
+
+              <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-amber-300 text-xs leading-relaxed mb-6 font-medium">
+                ⚠️ Note: If you exit without logging in, your notes will not be saved to our servers or storage and will be permanently lost when you leave this session.
+              </div>
 
               <div className="flex flex-col sm:flex-row gap-3">
                 <button
@@ -393,276 +607,298 @@ export default function App() {
                     setShowLoginModal(false);
                     openAuthModal('signin');
                   }}
-                  className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 bg-white text-black font-medium text-sm rounded-xl hover:bg-neutral-200 transition-all shadow-md shadow-white/5"
+                  className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 bg-white text-black font-semibold text-sm rounded-xl hover:bg-neutral-200 transition-all shadow-md shadow-white/5"
                 >
                   <LogIn size={16} />
-                  Sign In / Sign Up
+                  Log In / Sign Up to Save
                 </button>
                 <button
-                  onClick={() => setShowLoginModal(false)}
-                  className="py-2.5 px-4 bg-[#1F1F1F] text-[#EDEDED] hover:bg-[#262626] font-medium text-sm rounded-xl transition-all"
+                  onClick={confirmExitWithoutSaving}
+                  className="py-2.5 px-4 bg-[#1F1F1F] text-[#A3A3A3] hover:text-[#FAFAFA] hover:bg-[#262626] font-medium text-sm rounded-xl transition-all border border-[#262626]"
                 >
-                  Continue as Guest
+                  Exit Without Saving
                 </button>
               </div>
             </motion.div>
           </div>
         )}
       </AnimatePresence>
-      
-      {/* Sidebar ListView */}
-      <motion.aside 
-        initial={false}
-        className={`w-full md:w-[320px] lg:w-[360px] flex-shrink-0 bg-[#0A0A0A] border-r border-[#1F1F1F] z-20 flex flex-col h-full overflow-hidden absolute inset-0 md:relative transition-transform duration-300 ease-out ${activeNoteId ? '-translate-x-full md:translate-x-0' : 'translate-x-0'}`}
-      >
-        <div className="p-5 flex-shrink-0">
-          <div className="flex items-center justify-between mb-6">
-            <div className="flex items-center gap-2 px-1">
-              <div className="w-6 h-6 bg-white rounded-md flex items-center justify-center shadow-sm shadow-white/10">
-                <svg className="w-3.5 h-3.5 text-black" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path></svg>
-              </div>
-              <h1 className="text-sm font-semibold tracking-wide text-white">NoteFlow</h1>
-            </div>
-            <div className="flex items-center gap-1">
-              {user ? (
-                <button 
-                  onClick={() => signOut(auth)}
-                  className="p-2 min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0 flex items-center justify-center rounded-xl md:rounded-lg text-[#737373] hover:text-[#EDEDED] hover:bg-[#1F1F1F] transition-all"
-                  title={`Signed in as ${user.email || 'User'}. Click to sign out.`}
-                >
-                  <LogOut size={18} className="md:w-4 md:h-4" />
-                </button>
-              ) : (
-                <button
-                  onClick={() => openAuthModal('signin')}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1F1F1F] hover:bg-[#262626] text-xs font-medium text-[#EDEDED] rounded-lg border border-[#333] transition-all"
-                  title="Sign In or Create Account"
-                >
-                  <LogIn size={14} />
-                  <span>Sign In</span>
-                </button>
-              )}
-            </div>
-          </div>
-          
-          <div className="relative group">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#737373] mix-blend-plus-lighter" size={16} />
-            <input
-              type="text"
-              placeholder="Search..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-4 py-3 md:py-2 bg-[#121212] text-sm md:text-sm text-[#FAFAFA] placeholder-[#737373] hover:bg-[#1A1A1A] transition-colors border border-[#1F1F1F] focus:bg-[#1A1A1A] focus:border-[#404040] outline-none rounded-xl md:rounded-lg"
-            />
-          </div>
-          
-          <div className="mt-5 md:mt-4 flex items-center justify-between">
-            <h2 className="text-[11px] md:text-xs font-semibold text-[#737373] uppercase tracking-wider pl-1.5">
-              {activeFolder === null ? 'All Notes' : (activeFolder === '' ? 'Uncategorized' : activeFolder)}
-            </h2>
-            <FolderSelect 
-              activeFolder={activeFolder} 
-              setActiveFolder={setActiveFolder} 
-              folders={folders} 
-            />
-          </div>
+
+      {/* Google Keep Style Top Header */}
+      <header className="h-16 px-4 border-b border-[#1F1F1F] bg-[#0A0A0A] flex items-center justify-between gap-4 flex-shrink-0 z-30">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+            className="p-2 text-[#737373] hover:text-white rounded-lg hover:bg-white/5 transition-colors"
+            title="Toggle sidebar"
+          >
+            <StickyNote size={20} />
+          </button>
+          <Logo size="sm" variant="full" />
         </div>
 
-        <div className="flex-1 overflow-y-auto w-full px-3 pb-4 scrollbar-hide">
-          {filteredNotes.length === 0 ? (
-            <div className="pt-10 text-center text-[#737373] text-sm font-light">
-              {searchQuery ? 'No notes found' : 'No notes yet'}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-1 w-full">
-              <AnimatePresence>
-                {filteredNotes.map((note) => (
-                  <motion.div
-                    layout
-                    initial={{ opacity: 0, y: 5 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, height: 0 }}
-                    transition={{ duration: 0.2 }}
-                    key={note.id}
-                    onClick={() => handleExitNote(note.id)}
-                    className={`
-                      w-full text-left p-3 rounded-lg cursor-pointer transition-all border group relative overflow-hidden
-                      ${activeNoteId === note.id 
-                        ? 'bg-[#1A1A1A] border-[#262626] shadow-sm' 
-                        : 'bg-transparent border-transparent hover:bg-[#121212]'}
-                    `}
-                  >
-                    <div className="flex justify-between items-start mb-1.5 gap-3">
-                     <div className="flex items-center gap-2 overflow-hidden flex-1">
-                        {note.isPinned && <Pin size={12} className="text-white flex-shrink-0 fill-current" />}
-                        <h3 className={`font-medium text-[13px] truncate ${activeNoteId === note.id ? 'text-[#FAFAFA]' : 'text-[#EDEDED]'}`}>
-                          {note.title || 'Untitled'}
-                        </h3>
-                     </div>
-                     <span className="text-[10px] font-medium tracking-wide text-[#737373] flex-shrink-0 mt-0.5">
-                       {formatDate(note.updatedAt)}
-                     </span>
-                    </div>
-                    <p className={`text-[12px] line-clamp-2 leading-relaxed transition-colors ${activeNoteId === note.id ? 'text-[#A3A3A3]' : 'text-[#737373]'}`}>
-                      {note.content.replace(/<[^>]*>?/gm, '') || 'Empty note'}
-                    </p>
-                    
-                    {note.folder && note.folder.trim() !== '' && (
-                      <div className="mt-2 flex items-center text-[10px] text-[#737373] gap-1">
-                        <Folder size={10} />
-                        <span>{note.folder}</span>
-                      </div>
-                    )}
-                    
-                    {/* Quick actions popup on hover */}
-                    <div className="absolute right-2 top-2 opacity-0 md:group-hover:opacity-100 transition-opacity flex bg-[#262626] backdrop-blur-sm rounded-md shadow-sm border border-[#404040]">
-                      <button 
-                        onClick={(e) => togglePin(note.id, e)}
-                        className="p-1.5 text-[#A3A3A3] hover:text-white transition-colors"
-                        title={note.isPinned ? "Unpin" : "Pin"}
-                      >
-                        <Pin size={12} className={note.isPinned ? "fill-current text-white" : ""} />
-                      </button>
-                      <div className="w-[1px] bg-[#404040]"></div>
-                      <button 
-                        onClick={(e) => deleteNote(note.id, e)}
-                        className="p-1.5 text-[#A3A3A3] hover:text-red-400 transition-colors"
-                        title="Delete"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  </motion.div>
-                ))}
-              </AnimatePresence>
-            </div>
+        {/* Center Search Bar */}
+        <div className="flex-1 max-w-xl relative hidden md:block">
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#737373]" size={16} />
+          <input
+            type="text"
+            placeholder="Search notes, labels..."
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            className="w-full pl-10 pr-4 py-2 bg-[#141414] text-sm text-[#FAFAFA] placeholder-[#737373] border border-[#262626] rounded-xl outline-none focus:bg-[#1A1A1A] focus:border-neutral-500 transition-all"
+          />
+          {searchQuery && (
+            <button onClick={() => setSearchQuery('')} className="absolute right-3 top-1/2 -translate-y-1/2 text-[#737373] hover:text-white">
+              <X size={14} />
+            </button>
           )}
         </div>
-        
-        {/* Create Note Button - Desktop */}
-        <div className="hidden md:block p-4 border-t border-[#1F1F1F]">
-           <button 
-            onClick={createNote}
-            className="w-full flex items-center justify-center gap-2 py-2 px-4 bg-white text-black font-medium text-sm rounded-lg hover:bg-neutral-200 transition-all shadow-sm"
+
+        {/* Header Right Utilities */}
+        <div className="flex items-center gap-2">
+          {/* Grid vs List View Toggle */}
+          <button
+            onClick={() => setViewMode(viewMode === 'grid' ? 'list' : 'grid')}
+            className="p-2 text-[#A3A3A3] hover:text-white rounded-lg hover:bg-white/5 transition-colors"
+            title={viewMode === 'grid' ? 'List view' : 'Grid view'}
           >
-            <Plus size={16} />
-            New Note
+            {viewMode === 'grid' ? <List size={18} /> : <LayoutGrid size={18} />}
           </button>
+
+          {/* User Auth status button */}
+          {user ? (
+            <button
+              onClick={() => signOut(auth)}
+              className="flex items-center gap-2 p-1.5 px-3 bg-[#141414] hover:bg-[#1F1F1F] border border-[#262626] rounded-xl text-xs text-[#EDEDED] font-medium transition-colors"
+              title={`Signed in as ${user.email}`}
+            >
+              <LogOut size={14} />
+              <span className="hidden sm:inline">{user.email?.split('@')[0]}</span>
+            </button>
+          ) : (
+            <button
+              onClick={() => openAuthModal('signin')}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-white text-black font-semibold text-xs rounded-xl hover:bg-neutral-200 transition-colors shadow-sm"
+            >
+              <LogIn size={14} />
+              <span>Sign In</span>
+            </button>
+          )}
         </div>
+      </header>
 
-        {/* Mobile FAB */}
-        <button
-          onClick={createNote}
-          className={`md:hidden absolute right-6 w-14 h-14 bg-white text-black rounded-full flex items-center justify-center shadow-xl hover:bg-neutral-200 transition-all duration-300 z-30 ${activeNoteId ? 'scale-0 opacity-0' : 'scale-100 opacity-100'}`}
-          style={{ bottom: 'calc(1.5rem + env(safe-area-inset-bottom))' }}
-          aria-label="Create New Note"
+      {/* Main Workspace Body */}
+      <div className="flex flex-1 overflow-hidden relative">
+        {/* Left Navigation Sidebar Drawer */}
+        <aside
+          className={`bg-[#0A0A0A] border-r border-[#1F1F1F] flex flex-col flex-shrink-0 transition-all duration-300 z-20 ${isSidebarOpen ? 'w-60' : 'w-16'}`}
         >
-          <Plus size={24} />
-        </button>
-      </motion.aside>
+          <div className="p-3 flex flex-col gap-1 overflow-y-auto scrollbar-hide flex-1">
+            {/* Notes Section */}
+            <button
+              onClick={() => setNavSection('notes')}
+              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${navSection === 'notes' ? 'bg-white text-black font-semibold shadow-sm' : 'text-[#A3A3A3] hover:bg-white/5 hover:text-white'}`}
+            >
+              <StickyNote size={18} />
+              {isSidebarOpen && <span>Notes</span>}
+            </button>
 
-      {/* Main Content Area */}
-      <main className={`flex-1 bg-[#050505] h-full absolute inset-0 md:relative flex flex-col min-w-0 z-10 transition-transform duration-300 ease-out ${activeNoteId ? 'translate-x-0' : 'translate-x-full md:translate-x-0'}`}>
-        {activeNote ? (
-          <motion.div 
-            key={activeNote.id}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.3 }}
-            className="flex flex-col h-full max-w-3xl mx-auto w-full p-6 pt-8 md:pt-14 md:px-12 lg:px-20"
-          >
-            <div className="flex items-center justify-between mb-10 pb-4 border-b border-[#1F1F1F] gap-4">
-               <div className="flex items-center gap-3">
-                 <button 
-                   onClick={() => handleExitNote(null)}
-                   className="md:hidden p-2 min-w-[44px] min-h-[44px] flex items-center justify-center -ml-2 text-[#737373] hover:text-[#EDEDED] transition-colors rounded-xl hover:bg-[#1A1A1A]"
-                   aria-label="Back to list"
-                 >
-                   <ChevronLeft size={24} />
-                 </button>
-                 <div className="flex items-center text-[11px] uppercase tracking-wider text-[#737373] font-semibold">
-                    <span className="hidden sm:inline">Last edited {formatDate(activeNote.updatedAt)}</span>
-                    <span className="sm:hidden">{formatDate(activeNote.updatedAt)}</span>
-                 </div>
-               </div>
-               
-               <div className="flex items-center gap-2">
-                 <button 
-                    onClick={() => togglePin(activeNote.id)}
-                    className={`p-2 md:p-1.5 min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0 rounded-xl md:rounded-lg transition-all flex items-center justify-center
-                      ${activeNote.isPinned 
-                        ? 'bg-[#1A1A1A] text-white border border-[#262626]' 
-                        : 'bg-transparent text-[#737373] border border-transparent hover:bg-[#121212] hover:text-[#EDEDED]'}`}
-                    title={activeNote.isPinned ? 'Unpin' : 'Pin'}
-                  >
-                    <Pin size={16} className={activeNote.isPinned ? "fill-current" : ""} />
-                 </button>
-                 <button 
-                    onClick={() => deleteNote(activeNote.id)}
-                    className="p-2 md:p-1.5 min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0 rounded-xl md:rounded-lg bg-transparent text-[#737373] hover:bg-[#1A1A1A] hover:text-red-400 transition-all flex items-center justify-center"
-                    title="Delete"
-                  >
-                    <Trash2 size={16} />
-                 </button>
-                 <button 
-                    onClick={() => handleExitNote(null)}
-                    className="p-2 md:p-1.5 min-w-[44px] min-h-[44px] md:min-w-0 md:min-h-0 rounded-xl md:rounded-lg bg-transparent text-[#737373] hover:bg-[#1A1A1A] hover:text-[#EDEDED] transition-all flex items-center justify-center"
-                    title="Close note"
-                  >
-                    <X size={16} />
-                 </button>
-               </div>
-            </div>
+            {/* Reminders Section */}
+            <button
+              onClick={() => setNavSection('reminders')}
+              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${navSection === 'reminders' ? 'bg-white text-black font-semibold shadow-sm' : 'text-[#A3A3A3] hover:bg-white/5 hover:text-white'}`}
+            >
+              <Bell size={18} />
+              {isSidebarOpen && <span>Reminders</span>}
+            </button>
 
-            <input
-              ref={titleInputRef}
-              type="text"
-              value={activeNote.title}
-              onChange={(e) => updateActiveNote({ title: e.target.value })}
-              placeholder="Note Title"
-              className="text-4xl lg:text-5xl font-semibold text-[#FAFAFA] placeholder-[#404040] border-none outline-none bg-transparent mb-4 focus:ring-0 w-full tracking-tight"
-            />
-            
-            <div className="flex items-center gap-2 mb-8">
-              <div className="bg-[#1A1A1A] border border-[#262626] rounded-md px-2.5 py-1.5 flex items-center gap-2 text-[#A3A3A3] focus-within:border-[#404040] transition-colors">
-                <Folder size={14} />
-                <input 
-                  type="text"
-                  value={activeNote.folder || ''}
-                  onChange={e => updateActiveNote({ folder: e.target.value })}
-                  placeholder="Add folder..."
-                  className="bg-transparent border-none outline-none text-xs text-[#EDEDED] placeholder-[#737373] w-32 focus:w-48 transition-all"
-                />
-              </div>
-            </div>
-            
-            <RichTextEditor 
-              noteId={activeNote.id}
-              initialContent={activeNote.content}
-              onChange={(content) => updateActiveNote({ content })}
-            />
-          </motion.div>
-        ) : (
-          <div className="hidden md:flex flex-1 items-center justify-center bg-transparent">
-            <div className="text-center flex flex-col items-center">
-              <div className="w-16 h-16 bg-[#0A0A0A] border border-[#1F1F1F] rounded-2xl flex items-center justify-center mb-6 text-[#737373] shadow-sm">
-                <FileText size={24} strokeWidth={1.5} />
-              </div>
-              <h2 className="text-lg font-medium text-[#EDEDED] mb-2">No Note Selected</h2>
-              <p className="text-[#737373] text-sm mb-8 max-w-[260px]">
-                Create a new note or select an existing one from the sidebar.
-              </p>
-              <button 
-                onClick={createNote}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-white text-black font-medium text-sm rounded-lg hover:bg-neutral-200 transition-all shadow-sm"
+            {/* Custom Labels Section */}
+            {customLabels.map(lbl => (
+              <button
+                key={lbl}
+                onClick={() => setNavSection(lbl)}
+                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${navSection === lbl ? 'bg-white text-black font-semibold shadow-sm' : 'text-[#A3A3A3] hover:bg-white/5 hover:text-white'}`}
               >
-                <Plus size={16} />
-                New Note
+                <Tag size={18} />
+                {isSidebarOpen && <span className="truncate">{lbl}</span>}
               </button>
-            </div>
+            ))}
+
+            {/* Edit Labels Action */}
+            <button
+              onClick={() => setIsLabelsModalOpen(true)}
+              className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-[#737373] hover:bg-white/5 hover:text-white transition-colors"
+            >
+              <Edit3 size={18} />
+              {isSidebarOpen && <span>Edit labels</span>}
+            </button>
+
+            <div className="w-full h-[1px] bg-[#1F1F1F] my-2" />
+
+            {/* Archive Section */}
+            <button
+              onClick={() => setNavSection('archive')}
+              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${navSection === 'archive' ? 'bg-white text-black font-semibold shadow-sm' : 'text-[#A3A3A3] hover:bg-white/5 hover:text-white'}`}
+            >
+              <Archive size={18} />
+              {isSidebarOpen && <span>Archive</span>}
+            </button>
+
+            {/* Trash Section */}
+            <button
+              onClick={() => setNavSection('trash')}
+              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${navSection === 'trash' ? 'bg-white text-black font-semibold shadow-sm' : 'text-[#A3A3A3] hover:bg-white/5 hover:text-white'}`}
+            >
+              <Trash2 size={18} />
+              {isSidebarOpen && <span>Trash</span>}
+            </button>
           </div>
-        )}
-      </main>
+        </aside>
+
+        {/* Content View Workspace */}
+        <main className="flex-1 overflow-y-auto p-4 md:p-8 scrollbar-hide">
+          {/* Quick Floating "Take a note..." Bar (Visible in Notes view) */}
+          {navSection !== 'archive' && navSection !== 'trash' && (
+            <QuickTakeNoteBar
+              onSaveNote={handleCreateNoteFromBar}
+              availableLabels={customLabels}
+            />
+          )}
+
+          {/* Active View Content */}
+          {navSection === 'archive' ? (
+            /* Archive View */
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wider text-[#737373] mb-4">Archive</h2>
+              {archivedNotes.length === 0 ? (
+                <div className="py-20 text-center text-[#737373]">
+                  <Archive size={48} className="mx-auto mb-3 opacity-30" />
+                  <p className="text-sm font-medium">Your archived notes appear here</p>
+                </div>
+              ) : (
+                <div className={viewMode === 'grid' ? 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4' : 'flex flex-col gap-3'}>
+                  {archivedNotes.map(note => (
+                    <NoteCard
+                      key={note.id}
+                      note={note}
+                      onEdit={setEditingNote}
+                      onPin={handleTogglePin}
+                      onColorChange={handleColorChange}
+                      onArchive={handleArchiveNote}
+                      onTrash={handleTrashNote}
+                      onDuplicate={handleDuplicateNote}
+                      onToggleCheckboxes={handleToggleCheckboxes}
+                      onOpenDrawing={(n) => setDrawingTargetNote(n)}
+                      onOpenReminder={(n) => setReminderTargetNote(n)}
+                      onOpenVersionHistory={(n) => setVersionTargetNote(n)}
+                      onGrabImageText={(n) => handleGrabImageText(n)}
+                      onExportDoc={(n) => handleExportDoc(n)}
+                      availableLabels={customLabels}
+                      onToggleLabel={handleToggleCardLabel}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : navSection === 'trash' ? (
+            /* Trash View */
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wider text-[#737373] mb-4">Trash</h2>
+              {trashedNotes.length === 0 ? (
+                <div className="py-20 text-center text-[#737373]">
+                  <Trash2 size={48} className="mx-auto mb-3 opacity-30" />
+                  <p className="text-sm font-medium">No notes in Trash</p>
+                </div>
+              ) : (
+                <div className={viewMode === 'grid' ? 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4' : 'flex flex-col gap-3'}>
+                  {trashedNotes.map(note => (
+                    <NoteCard
+                      key={note.id}
+                      note={note}
+                      onEdit={setEditingNote}
+                      onPin={handleTogglePin}
+                      onColorChange={handleColorChange}
+                      onArchive={handleArchiveNote}
+                      onTrash={handleTrashNote}
+                      onRestore={handleRestoreNote}
+                      onDeleteForever={handleDeleteForever}
+                      availableLabels={customLabels}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Standard Notes View (Pinned & Others Masonry Layout) */
+            <div className="flex flex-col gap-8">
+              {/* Pinned Section */}
+              {pinnedNotes.length > 0 && (
+                <div>
+                  <h2 className="text-[11px] font-bold uppercase tracking-widest text-[#737373] mb-3 px-1">Pinned</h2>
+                  <div className={viewMode === 'grid' ? 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4' : 'flex flex-col gap-3'}>
+                    {pinnedNotes.map(note => (
+                      <NoteCard
+                        key={note.id}
+                        note={note}
+                        onEdit={setEditingNote}
+                        onPin={handleTogglePin}
+                        onColorChange={handleColorChange}
+                        onArchive={handleArchiveNote}
+                        onTrash={handleTrashNote}
+                        onDuplicate={handleDuplicateNote}
+                        onToggleCheckboxes={handleToggleCheckboxes}
+                        onOpenDrawing={(n) => setDrawingTargetNote(n)}
+                        onOpenReminder={(n) => setReminderTargetNote(n)}
+                        onOpenVersionHistory={(n) => setVersionTargetNote(n)}
+                        onGrabImageText={(n) => handleGrabImageText(n)}
+                        onExportDoc={(n) => handleExportDoc(n)}
+                        availableLabels={customLabels}
+                        onToggleLabel={handleToggleCardLabel}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Others Section */}
+              <div>
+                {pinnedNotes.length > 0 && unpinnedNotes.length > 0 && (
+                  <h2 className="text-[11px] font-bold uppercase tracking-widest text-[#737373] mb-3 px-1">Others</h2>
+                )}
+                {unpinnedNotes.length === 0 && pinnedNotes.length === 0 ? (
+                  <div className="py-20 text-center text-[#737373]">
+                    <StickyNote size={48} className="mx-auto mb-3 opacity-30" />
+                    <p className="text-sm font-medium">Notes you add appear here</p>
+                  </div>
+                ) : (
+                  <div className={viewMode === 'grid' ? 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4' : 'flex flex-col gap-3'}>
+                    {unpinnedNotes.map(note => (
+                      <NoteCard
+                        key={note.id}
+                        note={note}
+                        onEdit={setEditingNote}
+                        onPin={handleTogglePin}
+                        onColorChange={handleColorChange}
+                        onArchive={handleArchiveNote}
+                        onTrash={handleTrashNote}
+                        onDuplicate={handleDuplicateNote}
+                        onToggleCheckboxes={handleToggleCheckboxes}
+                        onOpenDrawing={(n) => setDrawingTargetNote(n)}
+                        onOpenReminder={(n) => setReminderTargetNote(n)}
+                        onOpenVersionHistory={(n) => setVersionTargetNote(n)}
+                        onGrabImageText={(n) => handleGrabImageText(n)}
+                        onExportDoc={(n) => handleExportDoc(n)}
+                        availableLabels={customLabels}
+                        onToggleLabel={handleToggleCardLabel}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

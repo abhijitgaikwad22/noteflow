@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Sparkles, Zap, Cloud, ArrowRight, Check } from 'lucide-react';
+import Logo from './Logo';
 
 interface OnboardingProps {
   onComplete: () => void;
@@ -48,6 +49,9 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
         className="w-full max-w-md bg-[#0A0A0A] border border-[#1F1F1F] rounded-2xl shadow-2xl relative z-10 overflow-hidden flex flex-col"
       >
         <div className="p-8 pb-10 min-h-[320px] flex flex-col items-center text-center relative">
+          <div className="mb-6">
+            <Logo size="lg" variant="full" />
+          </div>
           <AnimatePresence mode="wait">
             <motion.div
               key={currentStep}
